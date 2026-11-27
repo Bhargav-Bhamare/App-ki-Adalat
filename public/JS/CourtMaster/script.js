@@ -1,132 +1,118 @@
-    import '/JS/cMaster.js';
+import '/JS/cMaster.js';
 
-        // Smooth scrolling to sections
-        function scrollToSection(sectionId) {
-            document.getElementById(sectionId).scrollIntoView({
-                behavior: 'smooth',
-                block: 'start'
-            });
+const scrutinyBody = document.getElementById('scrutinyQueueBody');
+
+function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, (char) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[char]);
+}
+
+async function loadScrutinyQueue() {
+    if (!scrutinyBody) return;
+    try {
+        const response = await fetch('/api/scrutiny-queue');
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to load scrutiny queue');
+
+        document.getElementById('scrutinyQueueCount').textContent = result.totalCount;
+        if (!result.cases.length) {
+            scrutinyBody.innerHTML = '<tr><td colspan="7">No filings are awaiting scrutiny.</td></tr>';
+            return;
         }
 
-        // Case management functions
-        function callCase(caseId) {
-            const row = document.querySelector(`[data-case-id="${caseId}"]`);
-            if (row) {
-                const statusBadge = row.querySelector('.status-badge');
-                statusBadge.className = 'status-badge status-called';
-                statusBadge.textContent = 'Called';
-                
-                console.log(`Case ${caseId} has been called`);
-            }
-        }
+        scrutinyBody.innerHTML = result.cases.map((item) => `
+            <tr data-case-id="${escapeHtml(item._id)}">
+                <td><strong>${escapeHtml(item.diaryNumber)}</strong></td>
+                <td>${item.filedAt ? new Date(item.filedAt).toLocaleDateString() : '—'}</td>
+                <td>${escapeHtml(item.caseType)}</td>
+                <td>${escapeHtml(item.lawyerName)}</td>
+                <td>${item.daysPending} day${item.daysPending === 1 ? '' : 's'}</td>
+                <td>
+                    <span class="status-badge status-pending">${escapeHtml(item.status)}</span>
+                    ${item.scrutinyReason ? `<br><small>${escapeHtml(item.scrutinyReason)}</small>` : ''}
+                </td>
+                <td>
+                    <div class="action-buttons">
+                        <button class="btn btn-approve btn-sm" data-review="approve">Approve</button>
+                        <button class="btn btn-object btn-sm" data-review="object">Object</button>
+                    </div>
+                </td>
+            </tr>
+        `).join('');
+    } catch (error) {
+        console.error('Unable to load scrutiny queue:', error);
+        scrutinyBody.innerHTML = '<tr><td colspan="7">Unable to load scrutiny queue. Refresh to try again.</td></tr>';
+    }
+}
 
-        function passOver(caseId) {
-            const row = document.querySelector(`[data-case-id="${caseId}"]`);
-            if (row) {
-                const statusBadge = row.querySelector('.status-badge');
-                statusBadge.className = 'status-badge status-passed';
-                statusBadge.textContent = 'Passed';
-                
-                console.log(`Case ${caseId} has been passed a`);
-            }
-        }
+scrutinyBody?.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-review]');
+    if (!button) return;
 
-        function adjournCase(caseId) {
-            const row = document.querySelector(`[data-case-id="${caseId}"]`);
-            if (row) {
-                const statusBadge = row.querySelector('.status-badge');
-                statusBadge.className = 'status-badge status-adjourned';
-                statusBadge.textContent = 'Adjourned';
-                
-                console.log(`Case ${caseId} has been adjourned`);
-            }
-        }
+    const row = button.closest('[data-case-id]');
+    const action = button.dataset.review;
+    const reason = action === 'object'
+        ? window.prompt('Enter the filing objection and required correction:')
+        : undefined;
+    if (action === 'object' && (!reason || !reason.trim())) return;
 
-        function markHeard(caseId) {
-            const row = document.querySelector(`[data-case-id="${caseId}"]`);
-            if (row) {
-                const statusBadge = row.querySelector('.status-badge');
-                statusBadge.className = 'status-badge status-heard';
-                statusBadge.textContent = 'Heard';
-                
-                console.log(`Case ${caseId} has been marked as heard`);
-            }
-        }
-
-        function finalizeDay() {
-            if (confirm('Are you sure you want to finalize today\'s proceedings? This action cannot be undone.')) {
-                alert('Day\'s proceedings have been finalized and archived.');
-            }
-        }
-
-        // Filter functionality
-        document.getElementById('priority-filter').addEventListener('change', filterCases);
-        document.getElementById('stage-filter').addEventListener('change', filterCases);
-        document.getElementById('advocate-search').addEventListener('input', filterCases);
-        document.getElementById('pending-toggle').addEventListener('change', filterCases);
-
-        function filterCases() {
-            const priorityFilter = document.getElementById('priority-filter').value;
-            const stageFilter = document.getElementById('stage-filter').value;
-            const advocateSearch = document.getElementById('advocate-search').value.toLowerCase();
-            const pendingOnly = document.getElementById('pending-toggle').checked;
-
-            const rows = document.querySelectorAll('.case-row');
-
-            rows.forEach(row => {
-                const priority = row.querySelector('.priority-badge').classList.contains('priority-high') ? 'high' :
-                                row.querySelector('.priority-badge').classList.contains('priority-medium') ? 'medium' : 'low';
-                const stage = row.cells[3].textContent.toLowerCase();
-                const status = row.querySelector('.status-badge').textContent.toLowerCase();
-                const caseTitle = row.cells[2].textContent.toLowerCase();
-
-                let show = true;
-
-                if (priorityFilter && priority !== priorityFilter) show = false;
-                if (stageFilter && !stage.includes(stageFilter.toLowerCase())) show = false;
-                if (advocateSearch && !caseTitle.includes(advocateSearch)) show = false;
-                if (pendingOnly && status !== 'pending') show = false;
-
-                row.style.display = show ? '' : 'none';
-            });
-        }
-
-        // Add click handlers for action buttons
-        document.addEventListener('DOMContentLoaded', function() {
-            // Add event listeners for all action buttons
-            document.querySelectorAll('.btn-call').forEach(btn => {
-                btn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const row = this.closest('.case-row');
-                    const caseId = row.dataset.caseId;
-                    callCase(caseId);
-                });
-            });
-
-            document.querySelectorAll('.btn-pass').forEach(btn => {
-                btn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const row = this.closest('.case-row');
-                    const caseId = row.dataset.caseId;
-                    passOver(caseId);
-                });
-            });
-
-            document.querySelectorAll('.btn-adjourn').forEach(btn => {
-                btn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const row = this.closest('.case-row');
-                    const caseId = row.dataset.caseId;
-                    adjournCase(caseId);
-                });
-            });
-
-            document.querySelectorAll('.btn-heard').forEach(btn => {
-                btn.addEventListener('click', function(e) {
-                    e.stopPropagation();
-                    const row = this.closest('.case-row');
-                    const caseId = row.dataset.caseId;
-                    markHeard(caseId);
-                });
-            });
+    button.disabled = true;
+    try {
+        const response = await fetch(`/api/cases/${encodeURIComponent(row.dataset.caseId)}/review`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, reason })
         });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || 'Unable to review filing');
+        await loadScrutinyQueue();
+    } catch (error) {
+        console.error('Unable to review filing:', error);
+        window.alert(`Unable to review filing: ${error.message}`);
+        button.disabled = false;
+    }
+});
+
+function scrollToSection(sectionId) {
+    document.getElementById(sectionId)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+    });
+}
+
+window.scrollToSection = scrollToSection;
+
+function filterCases() {
+    const priorityFilter = document.getElementById('priority-filter').value;
+    const stageFilter = document.getElementById('stage-filter').value;
+    const advocateSearch = document.getElementById('advocate-search').value.toLowerCase();
+    const pendingOnly = document.getElementById('pending-toggle').checked;
+
+    document.querySelectorAll('.case-row').forEach((row) => {
+        const priorityBadge = row.querySelector('.priority-badge');
+        const priority = priorityBadge?.classList.contains('priority-high') ? 'high'
+            : priorityBadge?.classList.contains('priority-medium') ? 'medium' : 'low';
+        const stage = row.cells[3].textContent.toLowerCase();
+        const status = row.querySelector('.status-badge').textContent.toLowerCase();
+        const caseTitle = row.cells[2].textContent.toLowerCase();
+        const visible = (!priorityFilter || priority === priorityFilter)
+            && (!stageFilter || stage.includes(stageFilter.toLowerCase()))
+            && (!advocateSearch || caseTitle.includes(advocateSearch))
+            && (!pendingOnly || status === 'pending');
+        row.style.display = visible ? '' : 'none';
+    });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    ['priority-filter', 'stage-filter', 'advocate-search', 'pending-toggle'].forEach((id) => {
+        const element = document.getElementById(id);
+        element?.addEventListener(id === 'advocate-search' ? 'input' : 'change', filterCases);
+    });
+    loadScrutinyQueue();
+    setInterval(loadScrutinyQueue, 30000);
+});

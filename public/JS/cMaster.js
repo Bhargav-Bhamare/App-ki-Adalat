@@ -11,6 +11,8 @@ async function loadCauseListForCM() {
     if (!res.ok) throw new Error('Failed to fetch daily cause list');
     const json = await res.json();
     const list = json && json.data && json.data.dailyCauseList ? json.data.dailyCauseList : [];
+    const count = document.getElementById('causeListCount');
+    if (count) count.textContent = String(list.length);
     renderCauseList(list);
   } catch (err) {
     console.error('Error loading cause list for Court Master:', err);
@@ -53,7 +55,7 @@ function renderCauseList(list) {
     const startAbs = parseTimeToMinutes(startStr);
     const startOffset = (startAbs !== null) ? (startAbs - (COURT_START_HOUR * 60 + COURT_START_MIN)) : null;
 
-    schedule.push({ id: item._id || `C${idx}`, caseNumber: item.caseNumber || '', petitioner: item.petitioner || '', respondent: item.respondent || '', caseType: item.caseType || '', stage: item.stage || '', startOffset, estimatedTime: est, startStr, endStr });
+    schedule.push({ id: item._id || `C${idx}`, caseNumber: item.caseNumber || '', petitioner: item.petitioner || '', respondent: item.respondent || '', caseType: item.caseType || '', stage: item.stage || '', status: item.status || 'Pending', startOffset, estimatedTime: est, startStr, endStr });
   });
 
   // Render rows and store schedule data on each row
@@ -65,9 +67,7 @@ function renderCauseList(list) {
     tr.dataset.estimatedTime = s.estimatedTime;
     tr.dataset.startOffset = s.startOffset !== null ? s.startOffset : '';
 
-    // Debug: log and safely extract priority score
     const rawItem = list[idx];
-    console.log(`Case ${idx}: priority object =`, rawItem?.priority);
     
     let priorityScore = 0;
     let priorityLabel = 'Unknown';
@@ -85,9 +85,7 @@ function renderCauseList(list) {
     else if (priorityScore >= 0.60) priorityLabel = 'Medium';
     else if (priorityScore > 0) priorityLabel = 'Low';
     
-    console.log(`Case ${idx}: score=${priorityScore}, label=${priorityLabel}`);
-    
-    const status = list[idx] && list[idx].status ? list[idx].status : 'Pending';
+    const status = s.status;
 
     const timeHtml = `<div class="time-cell"><div class="time-text">${s.startStr || ''} - ${s.endStr || ''}</div><div class="time-bar"><div class="time-fill" style="width:${(s.estimatedTime / DAY_AVAILABLE_MINUTES) * 100}%"></div></div></div>`;
 
@@ -118,7 +116,7 @@ function renderCauseList(list) {
     `;
 
     // attach handlers
-    tr.querySelectorAll('.action-buttons .btn').forEach(btn => {
+    tr.querySelectorAll('.action-buttons [data-action]').forEach(btn => {
       btn.addEventListener('click', (e) => {
         const action = btn.dataset.action;
         handleActionClick(s.id, action, tr);
@@ -150,44 +148,47 @@ function renderCauseList(list) {
 
 function escapeHtml(text) {
   if (!text && text !== 0) return '';
-  return String(text).replace(/[&<>"]+/g, function (s) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[s]); });
+  return String(text).replace(/[&<>"']/g, function (s) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]); });
 }
 
 async function handleActionClick(caseId, action, tr) {
-  // Optimistically update UI
-  const statusBadge = tr.querySelector('.status-badge');
-  if (action === 'call') {
-    statusBadge.textContent = 'Called';
-    statusBadge.className = 'status-badge status-called';
-  } else if (action === 'pass') {
-    statusBadge.textContent = 'Passed';
-    statusBadge.className = 'status-badge status-passed';
-  } else if (action === 'adjourn') {
-    statusBadge.textContent = 'Adjourned';
-    statusBadge.className = 'status-badge status-adjourned';
-  } else if (action === 'heard') {
-    statusBadge.textContent = 'Heard';
-    statusBadge.className = 'status-badge status-heard';
-  }
-
-  // Send server update (non-blocking)
   try {
-    await fetch(`/api/case-action/${caseId}`, {
+    const response = await fetch(`/api/case-action/${caseId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action })
     });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to update case');
+    const statusBadge = tr.querySelector('.status-badge');
+    statusBadge.textContent = result.status;
+    statusBadge.className = `status-badge status-${result.status.toLowerCase()}`;
   } catch (err) {
-    console.warn('Action API failed; state kept client-side', err);
+    console.error('Case action failed:', err);
+    alert(`Unable to update case: ${err.message}`);
   }
 }
 
-function extendCaseTime(caseId, extraMinutes) {
+async function extendCaseTime(caseId, extraMinutes) {
   // Find the row and adjust estimated time and shift subsequent rows
   const tbody = document.getElementById('causeListBody');
   const rows = Array.from(tbody.querySelectorAll('tr.case-row'));
   const index = rows.findIndex(r => r.dataset.caseId === caseId);
   if (index === -1) return;
+
+  try {
+    const response = await fetch(`/api/case-action/${caseId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'extend', extendMinutes: extraMinutes })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Unable to extend the hearing');
+  } catch (error) {
+    console.error('Unable to persist schedule extension:', error);
+    alert(`Unable to extend the hearing: ${error.message}`);
+    return;
+  }
 
   // update this row's estimated time
   const row = rows[index];

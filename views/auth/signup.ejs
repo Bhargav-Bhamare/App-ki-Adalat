@@ -15,6 +15,9 @@
     </div>
     
     <div class="form-container">
+      <% if(error && error.length > 0) { %>
+        <div class="error-message"><p><%= error[0] %></p></div>
+      <% } %>
       <form method="POST" action="/signup">
 
         <!-- 🔒 FORCE ROLE AS LAWYER -->
@@ -42,7 +45,7 @@
 
         <div class="form-group">
           <label>Password</label>
-          <input type="password" name="password" minlength="4" placeholder="Enter a password (min 4 characters)" required />
+          <input type="password" name="password" minlength="8" placeholder="Enter a password (min 8 characters)" required />
         </div>
 
         <!-- <div class="form-group">

@@ -16,11 +16,11 @@ const Lawyer = require("./model/lawyer.js");
 //Router Requirement
 const dashboardRoutes = require("./routes/dashboardRoutes");
 const lawyerRouter = require("./routes/lawyer.js");
-const dbUrl = process.env.ATLASDB_URL || process.env.MONGO_URI || 'mongodb://localhost:27017/NyaayDrishti';
 const session = require("express-session");
 const MongoStore = require("connect-mongo").default;
+const isProduction = process.env.NODE_ENV === "production";
 
-//IMP Middlewares - MUST come before routes
+// Middleware that does not depend on the database.
 app.engine("ejs",ejsMate);
 app.set("view engine","ejs");
 app.set("views", path.join(__dirname,"views"));
@@ -29,94 +29,100 @@ app.use(express.json());
 app.use(methodOverride("_method"));
 app.use(express.static(path.join(__dirname,"/public")));
 
-//Establishing Connection
-main()
-.then(() => console.log("DataBase Connection Successful!"))
-.catch(err => console.log(err));
-
-
-async function main() {
-  try {
-    // Recent MongoDB drivers / Mongoose versions manage parser/topology options internally.
-    // Do not pass legacy options that the driver may reject.
-    await mongoose.connect(dbUrl);
-  } catch (err) {
-    console.error('MongoDB connection error:', err);
-    throw err;
-  }
-};
-
-// MongoStore Options
-const store = MongoStore.create({
-    mongoUrl: dbUrl,
-    secret: process.env.SECRET,
-    
-    touchAfter: 24 * 3600,
-});
-store.on("error", (err)=>{
-    console.log("Error in MONGO SESSION STORE!",err);
+app.get("/health", (_req, res) => {
+  const connected = mongoose.connection.readyState === 1;
+  res.status(connected ? 200 : 503).json({
+    status: connected ? "ok" : "unavailable",
+    database: connected ? "connected" : "disconnected"
+  });
 });
 
-//Session Configuration
-app.use(
-  session({
+function configureRoutes(sessionSecret) {
+  if (isProduction) app.set("trust proxy", 1);
+
+  const store = MongoStore.create({
+    client: mongoose.connection.getClient(),
+    touchAfter: 24 * 3600
+  });
+  store.on("error", (err) => {
+    console.error("MongoDB session store error:", err);
+  });
+
+  app.use(session({
     store,
-    secret: process.env.SECRET || 'hackathon-secret-key',
+    secret: sessionSecret,
     resave: false,
     saveUninitialized: false,
     cookie: {
       httpOnly: true,
-      maxAge: 1000 * 60 * 60 // 1 hour
+      sameSite: "lax",
+      secure: isProduction,
+      maxAge: 1000 * 60 * 60
     }
-  })
-);
-app.use(flash());
-//All related to Passport
-app.use(passport.initialize());
-app.use(passport.session());
-passport.use(new LocalStrategy({ usernameField: 'email' }, Lawyer.authenticate()));
-passport.serializeUser(Lawyer.serializeUser());
-passport.deserializeUser(Lawyer.deserializeUser());
+  }));
+  app.use(flash());
+  app.use(passport.initialize());
+  app.use(passport.session());
+  passport.use(new LocalStrategy({ usernameField: "email" }, Lawyer.authenticate()));
+  passport.serializeUser(Lawyer.serializeUser());
+  passport.deserializeUser(Lawyer.deserializeUser());
 
-//Flash Related
-app.use((req,res,next) =>{
+  app.use((req, res, next) => {
     res.locals.success = req.flash("success");
     res.locals.error = req.flash("error");
     res.locals.currUser = req.user;
     next();
-});
+  });
 
-app.use("/",lawyerRouter);
-app.use(dashboardRoutes);
+  app.use("/", lawyerRouter);
+  app.use(dashboardRoutes);
+  app.get("/", (_req, res) => res.render("landing.ejs"));
+  app.get("/lawyerDashboard", (_req, res) => res.redirect("/lawyer/dashboard"));
+  app.get("/judgeDashboard", (_req, res) => res.redirect("/judge/dashboard"));
+  app.get("/cMasterDashboard", (_req, res) => res.redirect("/courtmaster/dashboard"));
+  app.get("/judgeLogin", (_req, res) => res.render("auth/judgeLogin.ejs"));
+  app.get("/cMasterLogin", (_req, res) => res.render("auth/cMasterLogin.ejs"));
 
-app.get("/",(req,res)=> {
-    res.render("landing.ejs");
-});
+  app.use((req, res) => res.status(404).send("Page not found"));
+  app.use((err, req, res, _next) => {
+    console.error("Request failed:", err);
+    if (res.headersSent) return;
+    if (req.path.startsWith("/api/")) {
+      return res.status(err.status || 500).json({ error: "Request failed" });
+    }
+    res.status(err.status || 500).send("Something went wrong. Please try again.");
+  });
+}
 
-app.get("/lawyerDashboard", (req, res) =>{
-  if (!req.user) {
-    req.flash("error", "Please login to access the Lawyer Dashboard");
-    return res.redirect('/login');
+async function startServer() {
+  const configuredDbUrl = process.env.ATLASDB_URL || process.env.MONGO_URI;
+  const configuredSecret = process.env.SESSION_SECRET || process.env.SECRET;
+
+  if (isProduction && !configuredDbUrl) {
+    throw new Error("ATLASDB_URL or MONGO_URI must be configured in production");
   }
-  res.render("lawyer/lawyerDash.ejs");
-});
+  if (isProduction && !configuredSecret) {
+    throw new Error("SESSION_SECRET or SECRET must be configured in production");
+  }
 
-app.get("/judgeDashboard",(req,res) =>{
-    res.render("judge/judgeDash.ejs");
-});
+  const mongoUrl = configuredDbUrl || "mongodb://localhost:27017/NyaayDrishti";
+  const sessionSecret = configuredSecret || "development-only-session-secret";
+  const port = Number(process.env.PORT) || 8080;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("PORT must be a valid TCP port");
+  }
 
-app.get("/cMasterDashboard",(req,res) =>{
-    res.render("cMaster/cMasterDash.ejs");
-});
+  await mongoose.connect(mongoUrl);
+  configureRoutes(sessionSecret);
+  console.log("Database connection successful");
+  return app.listen(port, () => console.log(`Listening on port ${port}`));
+}
 
-app.get("/judgeLogin",(req,res) =>{
-    res.render("auth/judgeLogin.ejs");
-});
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error("Application startup failed:", err);
+    process.exitCode = 1;
+  });
+}
 
-app.get("/cMasterLogin",(req,res) =>{
-    res.render("auth/cMasterLogin.ejs");
-});
-
-app.listen(8080,()=>{
-    console.log("Listening to port Successfully!");
-});
+module.exports = { app, startServer };

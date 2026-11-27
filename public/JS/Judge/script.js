@@ -194,7 +194,9 @@
 
       const label = minutes === 90 ? 'more than 1 hour' : minutes === 60 ? '1 hour' : `${minutes} minutes`;
       
-      document.getElementById('ripplePreview').innerHTML = `
+      const ripplePreview = document.getElementById('ripplePreview');
+      if (!ripplePreview) return;
+      ripplePreview.innerHTML = `
         If you select <strong>'${label}'</strong>:<br>
         • Case 3 shifts to <strong>${formatTime(case3NewTime)}</strong> (+${minutes} min)<br>
         • Case 4 shifts to <strong>${formatTime(case4NewTime)}</strong> (+${minutes} min)<br>

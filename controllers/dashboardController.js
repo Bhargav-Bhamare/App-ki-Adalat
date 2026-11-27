@@ -1,410 +1,409 @@
+const crypto = require("node:crypto");
+const mongoose = require("mongoose");
 const Lawyer = require("../model/lawyer.js");
 const Case = require("../model/case.js");
-const { generateDailyCauseList } = require("../utils/priorityEngine.js");
+const {
+  calculatePriority,
+  estimateCaseTime,
+  generateDailyCauseList
+} = require("../utils/priorityEngine.js");
 
-// Sample data for demonstration (can be replaced with DB queries)
-const sampleCases = [
-  {
-    caseNumber: "CRL/2024/00123",
-    court: "District Court, Pune",
-    stage: "Arguments",
-    nextHearing: "Dec 28, 2025",
-    timeSlot: "10:30 AM",
-    status: "Listed",
-    priority: "high",
-    petitioner: "Ramesh Singh",
-    respondent: "State of Maharashtra",
-    yourSide: "Petitioner"
-  },
-  {
-    caseNumber: "CIV/2024/00456",
-    court: "High Court, Mumbai",
-    stage: "Evidence",
-    nextHearing: "Jan 3, 2026",
-    timeSlot: "2:00 PM",
-    status: "Reserved",
-    priority: "medium",
-    petitioner: "ABC Corporation Ltd",
-    respondent: "XYZ Industries",
-    yourSide: "Petitioner"
-  },
-  {
-    caseNumber: "CIV/2024/01890",
-    court: "District Court, Pune",
-    stage: "Admission",
-    nextHearing: "Jan 10, 2026",
-    timeSlot: "11:00 AM",
-    status: "Pending",
-    priority: "high",
-    petitioner: "Priya Sharma",
-    respondent: "Raj Kumar",
-    yourSide: "Respondent"
-  },
-  {
-    caseNumber: "FAM/2024/00445",
-    court: "Family Court, Pune",
-    stage: "Mediation",
-    nextHearing: "Jan 15, 2026",
-    timeSlot: "3:30 PM",
-    status: "Waiting",
-    priority: "medium",
-    petitioner: "Anjali Patel",
-    respondent: "Vikram Patel",
-    yourSide: "Respondent"
-  },
-  {
-    caseNumber: "WP/2024/01012",
-    court: "High Court, Mumbai",
-    stage: "Arguments",
-    nextHearing: "Jan 5, 2026",
-    timeSlot: "10:00 AM",
-    status: "Listed",
-    priority: "high",
-    petitioner: "Citizens Rights Association",
-    respondent: "State Government",
-    yourSide: "Petitioner"
-  }
-];
+const terminalStatuses = ["judgment", "judgement", "disposed", "withdrawn"];
 
-const sampleNotifications = [
-  {
-    type: "urgent",
-    icon: "🔴",
-    title: "Case Listed Tomorrow",
-    caseNumber: "CRL/2024/00123",
-    message: "Your case is listed for hearing tomorrow at 10:15 AM in Courtroom 3, District Court.",
-    timestamp: "2 hours ago"
-  },
-  {
-    type: "warning",
-    icon: "⚠️",
-    title: "Defect Raised",
-    caseNumber: "CIV/2024/01890",
-    message: "Registry has identified defects. Please rectify within 7 days.",
-    timestamp: "5 hours ago"
-  },
-  {
-    type: "success",
-    icon: "✅",
-    title: "Order Reserved",
-    caseNumber: "WP/2024/01012",
-    message: "Judge has reserved the order after final arguments. Expected within 30 days.",
-    timestamp: "1 day ago"
-  },
-  {
-    type: "info",
-    icon: "📝",
-    title: "Case Adjourned",
-    caseNumber: "FAM/2024/00445",
-    message: "Case adjourned to Jan 10, 2026 due to respondent's absence.",
-    timestamp: "2 days ago"
-  }
-];
+function isTerminalStatus(status) {
+  return terminalStatuses.includes(String(status || "").toLowerCase());
+}
 
-const sampleDefects = [
-  {
-    caseNumber: "CIV/2024/01890",
-    deadline: "Jan 5, 2026",
-    reason: "Vakalatnama not properly stamped. Please submit corrected document with proper court fee stamp."
-  },
-  {
-    caseNumber: "CRL/2024/02134",
-    deadline: "Jan 8, 2026",
-    reason: "Affidavit missing notary seal. Respondent address incomplete."
-  }
-];
+function toApiCase(caseObj) {
+  const priorityScore = calculatePriority(caseObj).score;
+  const nextHearingDate = caseObj.nextHearingDate
+    ? new Date(caseObj.nextHearingDate)
+    : null;
 
-// Get lawyer dashboard data
+  return {
+    _id: String(caseObj._id),
+    caseNumber: caseObj.caseNumber,
+    diaryNumber: caseObj.diaryNumber || "",
+    petitioner: caseObj.petitioner,
+    respondent: caseObj.respondent,
+    caseType: caseObj.caseType,
+    stage: caseObj.stage,
+    nextHearingDate: nextHearingDate ? nextHearingDate.toISOString() : null,
+    nextHearing: nextHearingDate ? nextHearingDate.toLocaleDateString() : "Not scheduled",
+    timeSlot: caseObj.timeSlot,
+    status: caseObj.status,
+    courtType: caseObj.courtType,
+    court: caseObj.courtType,
+    courtFee: caseObj.courtFee || 0,
+    readinessStatus: caseObj.readinessStatus || "Not Set",
+    estimatedTime: estimateCaseTime(caseObj),
+    priority: priorityScore >= 0.7 ? "high" : priorityScore >= 0.5 ? "medium" : "low"
+  };
+}
+
 exports.getLawyerDashboardData = async (req, res) => {
-  try {
-    const lawyerId = req.user._id;
-    const lawyer = await Lawyer.findById(lawyerId);
+  const lawyer = await Lawyer.findById(req.user._id).lean();
+  if (!lawyer) return res.status(404).json({ error: "Lawyer not found" });
 
-    if (!lawyer) {
-      return res.status(404).json({ error: "Lawyer not found" });
-    }
+  const cases = await Case.find({ lawyerId: lawyer._id })
+    .sort({ nextHearingDate: 1 })
+    .lean();
+  const now = new Date();
+  const todayStart = new Date(now);
+  todayStart.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(todayStart);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const weekEnd = new Date(todayStart);
+  weekEnd.setDate(weekEnd.getDate() + 7);
+  const activeCases = cases.filter((item) => !isTerminalStatus(item.status));
+  const todaysHearings = activeCases.filter((item) => {
+    const date = new Date(item.nextHearingDate);
+    return date >= todayStart && date < tomorrow;
+  }).length;
+  const upcomingThisWeek = activeCases.filter((item) => {
+    const date = new Date(item.nextHearingDate);
+    return date >= tomorrow && date < weekEnd;
+  }).length;
 
-    // Return comprehensive dashboard data
-    const dashboardData = {
-      lawyer: {
-        id: lawyer._id,
-        name: lawyer.username,
-        email: lawyer.email,
-        mobile: lawyer.mobile,
-        barCouncilNumber: lawyer.BarCouncilRegistrationNumber,
-        specializations: lawyer.specializations || [],
-        courts: lawyer.courts || [],
-        vakalatnamaValidity: lawyer.vakalatnamaValidity
-      },
-      statistics: {
-        todaysHearings: 4,
-        upcomingThisWeek: 12,
-        awaitingOrders: 8,
-        pendingFilings: 2,
-        adjournments: 3,
-        totalCases: lawyer.totalCases || 0,
-        activeCases: lawyer.activeCases || 0,
-        disposedCases: lawyer.disposedCases || 0,
-        successRate: lawyer.successRate || 0
-      },
-      cases: sampleCases,
-      notifications: sampleNotifications,
-      defects: sampleDefects
-    };
-
-    res.json(dashboardData);
-  } catch (error) {
-    console.error("Error fetching dashboard data:", error);
-    res.status(500).json({ error: "Error fetching dashboard data" });
-  }
+  res.json({
+    lawyer: {
+      id: String(lawyer._id),
+      name: lawyer.username,
+      email: lawyer.email,
+      mobile: lawyer.mobile,
+      barCouncilNumber: lawyer.BarCouncilRegistrationNumber,
+      specializations: lawyer.specializations || [],
+      courts: lawyer.courts || [],
+      vakalatnamaValidity: lawyer.vakalatnamaValidity
+    },
+    statistics: {
+      todaysHearings,
+      upcomingThisWeek,
+      awaitingOrders: activeCases.filter((item) =>
+        ["judgment", "judgement", "reserved"].includes(String(item.stage || "").toLowerCase()) ||
+        String(item.status || "").toLowerCase() === "reserved"
+      ).length,
+      pendingFilings: activeCases.filter((item) =>
+        String(item.status || "").toLowerCase() === "under scrutiny"
+      ).length,
+      adjournments: cases.filter((item) =>
+        String(item.status || "").toLowerCase() === "adjourned"
+      ).length,
+      totalCases: cases.length,
+      activeCases: activeCases.length,
+      disposedCases: cases.filter((item) => isTerminalStatus(item.status)).length,
+      successRate: lawyer.successRate || 0
+    },
+    cases: cases.map(toApiCase),
+    notifications: [],
+    defects: []
+  });
 };
 
-// Get all cases for a lawyer
 exports.getLawyerCases = async (req, res) => {
-  try {
-    const lawyerId = req.user._id;
-    const lawyer = await Lawyer.findById(lawyerId);
+  const lawyer = await Lawyer.findById(req.user._id).select("_id").lean();
+  if (!lawyer) return res.status(404).json({ error: "Lawyer not found" });
 
-    if (!lawyer) {
-      return res.status(404).json({ error: "Lawyer not found" });
-    }
-
-    // Fetch cases from database for this lawyer (use .lean() for plain JSON)
-    const cases = await Case.find({ lawyerId: lawyerId }).sort({ nextHearingDate: 1 }).lean();
-
-    // Ensure each case has a string _id and caseNumber fallback
-    const safeCases = (cases || []).map((c, i) => ({
-      _id: c._id ? String(c._id) : `C${i}`,
-      caseNumber: c.caseNumber || `UNDEF-${i}`,
-      petitioner: c.petitioner || '',
-      respondent: c.respondent || '',
-      caseType: c.caseType || '',
-      stage: c.stage || '',
-      nextHearingDate: c.nextHearingDate || null,
-      timeSlot: c.timeSlot || '',
-      status: c.status || '' ,
-      courtType: c.courtType || '',
-      courtFee: c.courtFee || 0
-    }));
-
-    res.json({
-      cases: safeCases,
-      totalCount: safeCases.length
-    });
-  } catch (error) {
-    console.error("Error fetching cases:", error);
-    res.status(500).json({ error: "Error fetching cases" });
-  }
+  const cases = await Case.find({ lawyerId: lawyer._id })
+    .sort({ nextHearingDate: 1 })
+    .lean();
+  const safeCases = cases.map(toApiCase);
+  res.json({ cases: safeCases, totalCount: safeCases.length });
 };
 
-// Get notifications
+exports.updateCaseReadiness = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.caseId)) {
+    return res.status(400).json({ error: "Invalid case ID" });
+  }
+  const caseObj = await Case.findOneAndUpdate(
+    { _id: req.params.caseId, lawyerId: req.user._id },
+    { $set: { readinessStatus: "Ready" } },
+    { new: true, runValidators: true }
+  );
+  if (!caseObj) return res.status(404).json({ error: "Case not found" });
+  res.json({ success: true, readinessStatus: caseObj.readinessStatus });
+};
+
 exports.getNotifications = async (req, res) => {
-  try {
-    const lawyerId = req.user._id;
-    const lawyer = await Lawyer.findById(lawyerId);
-
-    if (!lawyer) {
-      return res.status(404).json({ error: "Lawyer not found" });
+  const cases = await Case.find({ lawyerId: req.user._id })
+    .sort({ nextHearingDate: 1 })
+    .lean();
+  const notifications = [];
+  const now = new Date();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  for (const item of cases) {
+    if (item.status === "Under Objection") {
+      notifications.push({
+        type: "warning",
+        icon: "!",
+        title: "Filing requires correction",
+        caseNumber: item.caseNumber,
+        message: item.scrutinyReason || "The registry has returned this filing for correction.",
+        timestamp: item.scrutinyDeadline
+          ? `Deadline ${new Date(item.scrutinyDeadline).toLocaleDateString()}`
+          : "Action required"
+      });
     }
-
-    res.json({
-      notifications: sampleNotifications,
-      totalCount: sampleNotifications.length,
-      unreadCount: 4
-    });
-  } catch (error) {
-    console.error("Error fetching notifications:", error);
-    res.status(500).json({ error: "Error fetching notifications" });
+    if (item.nextHearingDate) {
+      const hearingDate = new Date(item.nextHearingDate);
+      if (hearingDate >= now && hearingDate < tomorrow) {
+        notifications.push({
+          type: "urgent",
+          icon: "!",
+          title: "Hearing scheduled today",
+          caseNumber: item.caseNumber,
+          message: `Hearing scheduled for ${item.timeSlot}.`,
+          timestamp: hearingDate.toLocaleDateString()
+        });
+      }
+    }
   }
+  res.json({
+    notifications,
+    totalCount: notifications.length,
+    unreadCount: notifications.length
+  });
 };
 
-// Get defects
 exports.getDefects = async (req, res) => {
-  try {
-    const lawyerId = req.user._id;
-    const lawyer = await Lawyer.findById(lawyerId);
-
-    if (!lawyer) {
-      return res.status(404).json({ error: "Lawyer not found" });
-    }
-
-    res.json({
-      defects: sampleDefects,
-      totalCount: sampleDefects.length
-    });
-  } catch (error) {
-    console.error("Error fetching defects:", error);
-    res.status(500).json({ error: "Error fetching defects" });
-  }
+  const cases = await Case.find({
+    lawyerId: req.user._id,
+    status: "Under Objection"
+  }).sort({ scrutinyDeadline: 1 }).lean();
+  const defects = cases.map((item) => ({
+    caseNumber: item.caseNumber,
+    deadline: item.scrutinyDeadline
+      ? new Date(item.scrutinyDeadline).toLocaleDateString()
+      : "Not set",
+    reason: item.scrutinyReason || "The registry has requested corrections."
+  }));
+  res.json({ defects, totalCount: defects.length });
 };
 
-// File new case
+exports.getScrutinyQueue = async (_req, res) => {
+  const cases = await Case.find({
+    status: { $in: ["Under Scrutiny", "Under Objection"] }
+  })
+    .populate("lawyerId", "username")
+    .sort({ createdAt: 1 })
+    .lean();
+  const queue = cases.map((item) => ({
+    _id: String(item._id),
+    diaryNumber: item.diaryNumber || item.caseNumber,
+    filedAt: item.createdAt,
+    caseType: item.caseType,
+    lawyerName: item.lawyerId?.username || "Unknown",
+    daysPending: item.createdAt
+      ? Math.max(0, Math.floor((Date.now() - new Date(item.createdAt).getTime()) / 86400000))
+      : 0,
+    status: item.status,
+    scrutinyReason: item.scrutinyReason || ""
+  }));
+  res.json({ cases: queue, totalCount: queue.length });
+};
+
+exports.reviewCase = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.caseId)) {
+    return res.status(400).json({ error: "Invalid case ID" });
+  }
+  const { action, reason } = req.body || {};
+  if (!["approve", "object"].includes(action)) {
+    return res.status(400).json({ error: "Action must be approve or object" });
+  }
+  if (action === "object" && (typeof reason !== "string" || !reason.trim())) {
+    return res.status(400).json({ error: "A reason is required when raising an objection" });
+  }
+
+  const update = action === "approve"
+    ? {
+      $set: { status: "Pending" },
+      $unset: { scrutinyReason: 1, scrutinyDeadline: 1 }
+    }
+    : {
+      $set: {
+        status: "Under Objection",
+        scrutinyReason: reason.trim(),
+        scrutinyDeadline: new Date(Date.now() + 7 * 86400000)
+      }
+    };
+  const caseObj = await Case.findOneAndUpdate(
+    { _id: req.params.caseId, status: { $in: ["Under Scrutiny", "Under Objection"] } },
+    update,
+    { new: true, runValidators: true }
+  );
+  if (!caseObj) return res.status(404).json({ error: "Case not found in the scrutiny queue" });
+  res.json({ success: true, status: caseObj.status });
+};
+
 exports.fileNewCase = async (req, res) => {
-  try {
-    const { 
-      caseType, 
-      courtType, 
-      petitioner, 
-      respondent, 
-      stage, 
-      nextHearingDate, 
-      timeSlot, 
-      courtFee,
-      affidavitId,
-      vakalatnamaNumber
-    } = req.body;
-    const lawyerId = req.user._id;
+  const {
+    caseType,
+    courtType,
+    petitioner,
+    respondent,
+    stage,
+    nextHearingDate,
+    timeSlot,
+    courtFee,
+    affidavitId,
+    vakalatnamaNumber
+  } = req.body;
 
-    // Validate required fields
-    if (!caseType || !courtType || !petitioner || !respondent || !stage || !nextHearingDate || !timeSlot) {
-      return res.status(400).json({ error: "Missing required fields" });
-    }
-
-    // Generate case number and diary number
-    const caseNumber = `CASE/${Date.now()}/${Math.floor(Math.random() * 10000)}`;
-    const diaryNumber = `DIARY/${Date.now()}/${Math.floor(Math.random() * 10000)}`;
-
-    // Create new case in database
-    const newCase = new Case({
-      lawyerId: lawyerId,
-      caseType: caseType,
-      courtType: courtType,
-      caseNumber: caseNumber,
-      petitioner: petitioner,
-      respondent: respondent,
-      stage: stage,
-      nextHearingDate: new Date(nextHearingDate),
-      timeSlot: timeSlot,
-      courtFee: courtFee || 0,
-      status: "Under Scrutiny",
-      affidavitId: affidavitId,
-      vakalatnamaNumber: vakalatnamaNumber
-    });
-
-    const savedCase = await newCase.save();
-
-    // Update lawyer's case statistics
-    const lawyer = await Lawyer.findById(lawyerId);
-    if (lawyer) {
-      lawyer.totalCases = (lawyer.totalCases || 0) + 1;
-      lawyer.activeCases = (lawyer.activeCases || 0) + 1;
-      await lawyer.save();
-    }
-
-    res.json({
-      success: true,
-      caseId: savedCase._id,
-      caseNumber: caseNumber,
-      diaryNumber: diaryNumber,
-      status: "Under Scrutiny",
-      message: "Case filed successfully. Your case number is: " + caseNumber + " and diary number is: " + diaryNumber
-    });
-  } catch (error) {
-    console.error("Error filing case:", error);
-    res.status(500).json({ error: "Error filing case: " + error.message });
+  const requiredValues = [caseType, courtType, petitioner, respondent, stage, nextHearingDate, timeSlot];
+  if (requiredValues.some((value) => typeof value !== "string" || !value.trim())) {
+    return res.status(400).json({ error: "All required case fields must be provided" });
   }
+
+  const hearingDate = new Date(nextHearingDate);
+  if (Number.isNaN(hearingDate.getTime())) {
+    return res.status(400).json({ error: "Next hearing date is invalid" });
+  }
+
+  const numericFields = { courtFee, affidavitId, vakalatnamaNumber };
+  for (const [field, value] of Object.entries(numericFields)) {
+    if (value !== undefined && value !== "" && (!Number.isFinite(Number(value)) || Number(value) < 0)) {
+      return res.status(400).json({ error: `${field} must be a non-negative number` });
+    }
+  }
+
+  const suffix = crypto.randomUUID().slice(0, 8).toUpperCase();
+  const caseNumber = `CASE/${hearingDate.getFullYear()}/${suffix}`;
+  const diaryNumber = `DIARY/${hearingDate.getFullYear()}/${suffix}`;
+
+  const newCase = await Case.create({
+    lawyerId: req.user._id,
+    caseType: caseType.trim(),
+    courtType: courtType.trim(),
+    caseNumber,
+    diaryNumber,
+    petitioner: petitioner.trim(),
+    respondent: respondent.trim(),
+    stage: stage.trim(),
+    nextHearingDate: hearingDate,
+    timeSlot: timeSlot.trim(),
+    courtFee: courtFee === undefined || courtFee === "" ? 0 : Number(courtFee),
+    status: "Under Scrutiny",
+    affidavitId: affidavitId === undefined || affidavitId === "" ? undefined : Number(affidavitId),
+    vakalatnamaNumber: vakalatnamaNumber === undefined || vakalatnamaNumber === ""
+      ? undefined
+      : Number(vakalatnamaNumber)
+  });
+
+  res.status(201).json({
+    success: true,
+    caseId: String(newCase._id),
+    caseNumber,
+    diaryNumber,
+    status: newCase.status,
+    message: `Case filed successfully. Case number: ${caseNumber}; diary number: ${diaryNumber}`
+  });
 };
 
-// Update lawyer profile
 exports.updateLawyerProfile = async (req, res) => {
-  try {
-    const lawyerId = req.user._id;
-    const { mobile, specializations, courts } = req.body;
+  const { mobile, specializations, courts } = req.body;
+  const normalizeList = (value) => {
+    if (value === undefined) return undefined;
+    const list = Array.isArray(value) ? value : [value];
+    return list.map((item) => String(item).trim()).filter(Boolean);
+  };
 
-    const updatedLawyer = await Lawyer.findByIdAndUpdate(
-      lawyerId,
-      {
-        mobile: mobile,
-        specializations: specializations,
-        courts: courts
-      },
-      { new: true }
-    );
+  const update = {};
+  if (mobile !== undefined) update.mobile = String(mobile).trim();
+  const normalizedSpecializations = normalizeList(specializations);
+  const normalizedCourts = normalizeList(courts);
+  if (normalizedSpecializations !== undefined) update.specializations = normalizedSpecializations;
+  if (normalizedCourts !== undefined) update.courts = normalizedCourts;
 
-    res.json({
-      success: true,
-      message: "Profile updated successfully",
-      lawyer: updatedLawyer
-    });
-  } catch (error) {
-    console.error("Error updating profile:", error);
-    res.status(500).json({ error: "Error updating profile" });
-  }
+  const lawyer = await Lawyer.findByIdAndUpdate(req.user._id, update, {
+    new: true,
+    runValidators: true,
+    select: "username email mobile BarCouncilRegistrationNumber specializations courts vakalatnamaValidity"
+  });
+  if (!lawyer) return res.status(404).json({ error: "Lawyer not found" });
+
+  res.json({ success: true, message: "Profile updated successfully", lawyer });
 };
 
-// ==========================================
-// DAILY CAUSE LIST GENERATION
-// ==========================================
-
-/**
- * Get Daily Cause List for Court Master & Judge
- * Generates optimized daily schedule based on priority scoring
- */
 exports.getDailyCauseList = async (req, res) => {
-  try {
-    // Get available court time from query params (default 300 minutes = 5 hours)
-    const availableMinutes = parseInt(req.query.availableMinutes) || 300;
-    
-    // Fetch all pending cases from database as plain objects (.lean())
-    const allCases = await Case.find({
-      status: { $nin: ["Judgment", "Disposed", "Withdrawn"] }
-    }).lean();
-
-    console.log(`getDailyCauseList: fetched ${ (allCases || []).length } cases from DB`);
-    if ((allCases || []).length > 0) console.log('Sample case:', allCases[0]);
-
-    // Defensive: ensure nextHearingDate is Date for priority calculations
-    const preparedCases = (allCases || []).map(c => ({
-      ...c,
-      // convert _id to string to avoid unexpected object shapes in client
-      _id: c._id ? String(c._id) : c._id,
-      nextHearingDate: c.nextHearingDate ? new Date(c.nextHearingDate) : null,
-      createdAt: c.createdAt ? new Date(c.createdAt) : null
-    }));
-
-    // Generate daily cause list using priority engine
-    const dailyCauseListData = generateDailyCauseList(preparedCases, availableMinutes);
-
-    console.log(`getDailyCauseList: generated ${dailyCauseListData.dailyCauseList.length} scheduled cases, totalTimeUsed=${dailyCauseListData.summary.totalMinutesUsed}`);
-
-    res.json({
-      success: true,
-      date: new Date().toLocaleDateString(),
-      data: dailyCauseListData
-    });
-  } catch (error) {
-    console.error("Error generating daily cause list:", error);
-    res.status(500).json({ error: "Error generating daily cause list: " + error.message });
+  const availableMinutes = req.query.availableMinutes === undefined
+    ? 300
+    : Number(req.query.availableMinutes);
+  if (!Number.isInteger(availableMinutes) || availableMinutes < 1 || availableMinutes > 720) {
+    return res.status(400).json({ error: "availableMinutes must be an integer from 1 to 720" });
   }
+
+  const allCases = await Case.find({
+    status: { $nin: ["Judgment", "Judgement", "Disposed", "Withdrawn", "Under Scrutiny", "Under Objection"] }
+  }).lean();
+  const dailyCauseListData = generateDailyCauseList(allCases, availableMinutes);
+
+  res.json({
+    success: true,
+    date: new Date().toISOString().slice(0, 10),
+    data: dailyCauseListData
+  });
 };
 
-/**
- * Get case priority details (for modal/detailed view)
- */
 exports.getCasePriorityDetails = async (req, res) => {
-  try {
-    const caseId = req.params.caseId;
-    const caseObj = await Case.findById(caseId);
-
-    if (!caseObj) {
-      return res.status(404).json({ error: "Case not found" });
-    }
-
-    const { calculatePriority, estimateCaseTime } = require("../utils/priorityEngine.js");
-    
-    const priority = calculatePriority(caseObj);
-    const estimatedTime = estimateCaseTime(caseObj);
-
-    res.json({
-      success: true,
-      caseNumber: caseObj.caseNumber,
-      priorityScore: priority.score,
-      estimatedTime: estimatedTime,
-      breakdown: priority.breakdown,
-      reasoning: priority.reasoning
-    });
-  } catch (error) {
-    console.error("Error fetching case priority:", error);
-    res.status(500).json({ error: "Error fetching case priority" });
+  if (!mongoose.isValidObjectId(req.params.caseId)) {
+    return res.status(400).json({ error: "Invalid case ID" });
   }
+
+  const caseObj = await Case.findById(req.params.caseId).lean();
+  if (!caseObj) return res.status(404).json({ error: "Case not found" });
+
+  const priority = calculatePriority(caseObj);
+  res.json({
+    success: true,
+    caseNumber: caseObj.caseNumber,
+    priorityScore: priority.score,
+    estimatedTime: estimateCaseTime(caseObj),
+    breakdown: priority.breakdown,
+    reasoning: priority.reasoning
+  });
+};
+
+exports.updateCaseAction = async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.caseId)) {
+    return res.status(400).json({ error: "Invalid case ID" });
+  }
+
+  const { action, extendMinutes } = req.body || {};
+  let update;
+  if (action === "extend") {
+    const extraMinutes = Number(extendMinutes);
+    if (![15, 30, 60].includes(extraMinutes)) {
+      return res.status(400).json({ error: "Extension must be 15, 30, or 60 minutes" });
+    }
+    const caseObj = await Case.findById(req.params.caseId);
+    if (!caseObj) return res.status(404).json({ error: "Case not found" });
+    const currentMinutes = caseObj.scheduledMinutes || estimateCaseTime(caseObj);
+    caseObj.scheduledMinutes = currentMinutes + extraMinutes;
+    await caseObj.save();
+    return res.json({
+      success: true,
+      caseId: String(caseObj._id),
+      action,
+      scheduledMinutes: caseObj.scheduledMinutes
+    });
+  }
+
+  const statusByAction = {
+    call: "Called",
+    pass: "Passed",
+    adjourn: "Adjourned",
+    heard: "Heard"
+  };
+  if (!Object.hasOwn(statusByAction, action)) {
+    return res.status(400).json({ error: "Unsupported case action" });
+  }
+  update = await Case.findByIdAndUpdate(
+    req.params.caseId,
+    { $set: { status: statusByAction[action] } },
+    { new: true, runValidators: true }
+  );
+  if (!update) return res.status(404).json({ error: "Case not found" });
+
+  res.json({ success: true, caseId: String(update._id), action, status: update.status });
 };

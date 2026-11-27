@@ -16,8 +16,11 @@
                 <p class="header-subtitle">Court Master Portal</p>
             </div>
             <div class="user-info">
-                <p><strong>Ramesh Kumar Verma</strong></p>
-                <p>Court Master | District Court, New Delhi</p>
+                <p><strong><%= currUser.username || currUser.email %></strong></p>
+                <p>Authenticated Court Master</p>
+                <form action="/logout" method="POST">
+                    <button class="btn btn-secondary btn-sm" type="submit">Log out</button>
+                </form>
             </div>
         </div>
         <!-- Court Master script (moved to external file) -->
@@ -34,7 +37,7 @@
                 </div>
                 <p class="tile-description">Manage and track today's scheduled cases with real-time status updates and comprehensive case management tools.</p>
                 <div class="tile-stats">
-                    <span class="tile-count">32</span>
+                    <span class="tile-count" id="causeListCount">0</span>
                     <button class="tile-action">View List</button>
                 </div>
             </div>
@@ -47,7 +50,7 @@
                 </div>
                 <p class="tile-description">Review and process pending case filings, applications, and documents requiring judicial scrutiny and approval.</p>
                 <div class="tile-stats">
-                    <span class="tile-count">15</span>
+                    <span class="tile-count" id="scrutinyQueueCount">0</span>
                     <button class="tile-action">Process Queue</button>
                 </div>
             </div>
@@ -60,7 +63,7 @@
                 </div>
                 <p class="tile-description">Coordinate hearing schedules, manage court room assignments, and track hearing status across all proceedings.</p>
                 <div class="tile-stats">
-                    <span class="tile-count">28</span>
+                    <span class="tile-count">—</span>
                     <button class="tile-action">Coordinate</button>
                 </div>
             </div>
@@ -104,8 +107,7 @@
             <div class="section-header">
                 <h2 class="section-title">Today's Cause List</h2>
                 <div class="quick-actions">
-                    <button class="btn btn-primary btn-sm">Export PDF</button>
-                    <button class="btn btn-secondary btn-sm">Print List</button>
+                    <button class="btn btn-primary btn-sm" onclick="window.print()">Print List</button>
                 </div>
             </div>
             <div class="table-container">
@@ -151,67 +153,8 @@
                             <th>Actions</th>
                         </tr>
                     </thead>
-                    <tbody>
-                        <tr>
-                            <td><strong>DRY/2024/00345</strong></td>
-                            <td>28-Dec-2024</td>
-                            <td>Civil Suit</td>
-                            <td>Adv. Priya Sharma</td>
-                            <td>2 days</td>
-                            <td><span class="status-badge status-pending">Pending Scrutiny</span></td>
-                            <td>
-                                <div class="action-buttons">
-                                    <button class="btn btn-view btn-sm">View</button>
-                                    <button class="btn btn-approve btn-sm">Approve</button>
-                                    <button class="btn btn-object btn-sm">Object</button>
-                                </div>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td><strong>DRY/2024/00342</strong></td>
-                            <td>26-Dec-2024</td>
-                            <td>Criminal Misc.</td>
-                            <td>Adv. Rajesh Gupta</td>
-                            <td class="tension-high">4 days</td>
-                            <td><span class="status-badge status-pending">Pending Scrutiny</span></td>
-                            <td>
-                                <div class="action-buttons">
-                                    <button class="btn btn-view btn-sm">View</button>
-                                    <button class="btn btn-approve btn-sm">Approve</button>
-                                    <button class="btn btn-object btn-sm">Object</button>
-                                </div>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td><strong>DRY/2024/00338</strong></td>
-                            <td>24-Dec-2024</td>
-                            <td>Matrimonial</td>
-                            <td>Adv. Meena Kapoor</td>
-                            <td class="tension-high">6 days</td>
-                            <td><span class="status-badge status-pending">Pending Scrutiny</span></td>
-                            <td>
-                                <div class="action-buttons">
-                                    <button class="btn btn-view btn-sm">View</button>
-                                    <button class="btn btn-approve btn-sm">Approve</button>
-                                    <button class="btn btn-object btn-sm">Object</button>
-                                </div>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td><strong>DRY/2024/00335</strong></td>
-                            <td>27-Dec-2024</td>
-                            <td>Execution Petition</td>
-                            <td>Adv. Suresh Nair</td>
-                            <td>3 days</td>
-                            <td><span class="status-badge status-pending">Pending Scrutiny</span></td>
-                            <td>
-                                <div class="action-buttons">
-                                    <button class="btn btn-view btn-sm">View</button>
-                                    <button class="btn btn-approve btn-sm">Approve</button>
-                                    <button class="btn btn-object btn-sm">Object</button>
-                                </div>
-                            </td>
-                        </tr>
+                    <tbody id="scrutinyQueueBody">
+                        <tr><td colspan="7">Loading scrutiny queue…</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -220,7 +163,7 @@
         <!-- Hearing Coordination Section -->
         <div class="section" id="hearing-coordination">
             <div class="section-header">
-                <h2 class="section-title">Today's Hearing Coordination</h2>
+                <h2 class="section-title">Hearing Coordination (sample data)</h2>
                 <div class="quick-actions">
                     <button class="btn btn-primary btn-sm">View Full Schedule</button>
                     <button class="btn btn-secondary btn-sm">Room Allocation</button>
@@ -306,23 +249,23 @@
             <h3 class="section-title" style="margin-bottom: 1.5rem;">Daily Closure Summary</h3>
             <div class="closure-stats">
                 <div class="closure-stat">
-                    <span class="closure-stat-value">32</span>
+                    <span class="closure-stat-value">—</span>
                     <span class="closure-stat-label">Total Listed</span>
                 </div>
                 <div class="closure-stat">
-                    <span class="closure-stat-value">18</span>
+                    <span class="closure-stat-value">—</span>
                     <span class="closure-stat-label">Cases Heard</span>
                 </div>
                 <div class="closure-stat">
-                    <span class="closure-stat-value">10</span>
+                    <span class="closure-stat-value">—</span>
                     <span class="closure-stat-label">Adjourned</span>
                 </div>
                 <div class="closure-stat">
-                    <span class="closure-stat-value">4</span>
+                    <span class="closure-stat-value">—</span>
                     <span class="closure-stat-label">Not Reached</span>
                 </div>
             </div>
-            <button class="closure-btn" onclick="finalizeDay()">Finalize Day's Proceedings</button>
+            <p>Daily closure and archiving are not connected to a persistence service.</p>
         </div>
     </div>
 

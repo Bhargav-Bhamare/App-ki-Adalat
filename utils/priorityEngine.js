@@ -2,8 +2,6 @@
 // PRIORITY ENGINE - DAILY CAUSE LIST GENERATOR
 // ==========================================
 
-const Case = require("../model/case.js");
-
 // ==========================================
 // PART 1: URGENCY SCORE ALGORITHM
 // ==========================================
@@ -16,6 +14,7 @@ const Case = require("../model/case.js");
  * @returns {Object} - {score: number, breakdown: object}
  */
 function calculatePriority(caseObj) {
+  caseObj = caseObj || {};
   // Weights
   const W_age = 0.05;      // Weight for age
   const W_cat = 0.20;      // Weight for category
@@ -24,10 +23,11 @@ function calculatePriority(caseObj) {
   const W_adj = 0.20;      // Weight for adjournment compensation
 
   // A - Age of Case (days since filing)
-  const filingDate = new Date(caseObj.createdAt || caseObj.nextHearingDate);
-  const today = new Date();
-  const ageInDays = Math.floor((today - filingDate) / (1000 * 60 * 60 * 24));
-  const A = Math.min(ageInDays / 100, 1); // Normalize to 0-1, cap at 365 days
+  const filingDate = new Date(caseObj.createdAt || caseObj.nextHearingDate || Date.now());
+  const ageInDays = Number.isNaN(filingDate.getTime())
+    ? 0
+    : Math.max(0, Math.floor((Date.now() - filingDate.getTime()) / (1000 * 60 * 60 * 24)));
+  const A = Math.min(ageInDays / 365, 1);
 
   // C - Case Category Weight
   const categoryWeights = {
@@ -41,7 +41,10 @@ function calculatePriority(caseObj) {
     commercial: 0.45,     // Commercial
     land: 0.40            // Land disputes
   };
-  const C = categoryWeights[caseObj.caseType?.toLowerCase()] || 0.50;
+  const normalizedCaseType = String(caseObj.caseType || "").trim().toLowerCase();
+  const C = Object.hasOwn(categoryWeights, normalizedCaseType)
+    ? categoryWeights[normalizedCaseType]
+    : 0.50;
 
   // S - Stage Weight (CRITICAL - cases in later stages get priority)
   const stageWeights = {
@@ -54,7 +57,10 @@ function calculatePriority(caseObj) {
     judgment: 0.90,
     hearing: 0.40
   };
-  const S = stageWeights[caseObj.stage?.toLowerCase()] || 0.20;
+  const normalizedStage = String(caseObj.stage || "").trim().toLowerCase();
+  const S = Object.hasOwn(stageWeights, normalizedStage)
+    ? stageWeights[normalizedStage]
+    : 0.20;
 
   // V - Vulnerability Factor
   // Check if case involves vulnerable parties (simplified - can be expanded)
@@ -69,7 +75,7 @@ function calculatePriority(caseObj) {
   let L = 0;
   // Check if case has been hearing multiple times (simplified)
   // In real scenario, track adjournment history in database
-  if (caseObj.status === "Adjourned" || caseObj.stage === "admission") {
+  if (String(caseObj.status || "").toLowerCase() === "adjourned" || normalizedStage === "admission") {
     L = 0.30; // Boost for adjourned cases
   }
 
@@ -124,6 +130,10 @@ function generatePriorityReasoning(caseObj, factors) {
  * @returns {number} - Time in minutes
  */
 function estimateCaseTime(caseObj) {
+  if (Number.isFinite(caseObj?.scheduledMinutes) && caseObj.scheduledMinutes > 0) {
+    return Math.ceil(caseObj.scheduledMinutes);
+  }
+
   const timeEstimates = {
     // Format: "caseType-stage": minutes
     "habeas-hearing": 20,
@@ -143,8 +153,9 @@ function estimateCaseTime(caseObj) {
     "appeal-arguments": 60,
   };
 
-  const key = `${caseObj.caseType?.toLowerCase()}-${caseObj.stage?.toLowerCase()}`;
-  let baseTime = timeEstimates[key];
+  const normalizedStage = String(caseObj.stage || "").trim().toLowerCase();
+  const key = `${String(caseObj.caseType || "").trim().toLowerCase()}-${normalizedStage}`;
+  let baseTime = Object.hasOwn(timeEstimates, key) ? timeEstimates[key] : undefined;
 
   // If not found, use stage-based defaults
   if (!baseTime) {
@@ -158,7 +169,9 @@ function estimateCaseTime(caseObj) {
       hearing: 20,
       default: 15
     };
-    baseTime = stageDefaults[caseObj.stage?.toLowerCase()] || stageDefaults.default;
+    baseTime = Object.hasOwn(stageDefaults, normalizedStage)
+      ? stageDefaults[normalizedStage]
+      : stageDefaults.default;
   }
 
   // Add buffer for complex cases (indicated by high priority)
@@ -183,6 +196,16 @@ function estimateCaseTime(caseObj) {
  * @returns {Object} - {dailyCauseList: Array, summary: Object}
  */
 function generateDailyCauseList(cases, availableMinutes = 300, bufferPercentage = 0.15) {
+  if (!Number.isFinite(availableMinutes) || availableMinutes <= 0) {
+    throw new RangeError("availableMinutes must be a positive finite number");
+  }
+  if (!Number.isFinite(bufferPercentage) || bufferPercentage < 0 || bufferPercentage >= 1) {
+    throw new RangeError("bufferPercentage must be from 0 up to (but not including) 1");
+  }
+
+  const eligibleCases = (cases || []).filter((c) =>
+    !["judgment", "judgement", "disposed", "withdrawn"].includes(String(c.status || "").toLowerCase())
+  );
   if (!cases || cases.length === 0) {
     return {
       dailyCauseList: [],
@@ -190,16 +213,17 @@ function generateDailyCauseList(cases, availableMinutes = 300, bufferPercentage 
         totalMinutesAvailable: availableMinutes,
         totalMinutesUsed: 0,
         minBufferRequired: availableMinutes * bufferPercentage,
+        minBufferRemaining: availableMinutes,
         casesFiled: 0,
         casesScheduled: 0,
-        utilizationPercentage: 0
+        utilizationPercentage: 0,
+        disposalPotential: "0 cases may be disposed"
       }
     };
   }
 
   // Step 1: Calculate priority for each case
-  const casesWithPriority = cases
-    .filter(c => c.status !== "Judgment" && c.status !== "Disposed") // Only pending cases
+  const casesWithPriority = eligibleCases
     .map(caseObj => ({
       ...caseObj,
       ...calculatePriority(caseObj),
@@ -250,7 +274,8 @@ function generateDailyCauseList(cases, availableMinutes = 300, bufferPercentage 
       estimatedTime: caseObj.estimatedTime,
       startTime: generateTimeSlot(totalTimeUsed),
       endTime: generateTimeSlot(totalTimeUsed + caseObj.estimatedTime),
-      timeSlot: caseObj.timeSlot
+      timeSlot: caseObj.timeSlot,
+      status: caseObj.status
     });
 
     totalTimeUsed += caseObj.estimatedTime;
@@ -266,7 +291,7 @@ function generateDailyCauseList(cases, availableMinutes = 300, bufferPercentage 
       totalMinutesUsed: totalTimeUsed,
       minBufferRequired: bufferRequired,
       minBufferRemaining: availableMinutes - totalTimeUsed,
-      casesFiled: cases.filter(c => c.status !== "Judgment" && c.status !== "Disposed").length,
+      casesFiled: eligibleCases.length,
       casesScheduled: dailyCauseList.length,
       utilizationPercentage: utilizationPercentage,
       disposalPotential: `${dailyCauseList.filter(c => c.stage?.toLowerCase() === "judgment").length} cases may be disposed`

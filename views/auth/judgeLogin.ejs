@@ -26,13 +26,13 @@
           <p><%= error[0] %></p>
         </div>
       <% } %>
-      <p class="auth-notice">🔒 Authorized registry personnel only</p>
-      <form method="GET" action="/judgeDashboard">
+      <p class="auth-notice">🔒 Authorized judicial officers only</p>
+      <form method="POST" action="/judgeLogin">
         <div class="form-group">
           <label id="login-identifier-label">Official Judicial ID</label>
           <input
-            type="text"
-            name="judicial_id"
+            type="email"
+            name="email"
             id="login-identifier"
             required
           />
@@ -48,12 +48,6 @@
           Login to Registry Dashboard
         </button>
         
-        <div class="demo-data">
-          Demo Data:<br>
-          Judicial ID: "judge@court.com"<br>
-          Password: "court123"
-        </div>
-
         <div class="disclaimer hidden" id="judge-disclaimer">
           This system facilitates case management and does not assist in judicial decision-making.
         </div>
@@ -72,40 +66,16 @@
       const label = document.getElementById('login-identifier-label');
       const helper = document.getElementById('login-helper');
       const btn = document.getElementById('login-btn');
-      const signup = document.getElementById('signup-link');
       const badge = document.getElementById('security-badge');
       const disclaimer = document.getElementById('judge-disclaimer');
 
       badge.classList.add('hidden');
       disclaimer.classList.add('hidden');
-      signup.classList.remove('hidden');
-
-      label.textContent = 'Official Judicial ID';
-      helper.textContent = 'Enter your official judicial ID';
+      label.textContent = 'Registered email';
+      helper.textContent = 'Enter the email address assigned to your staff account';
       btn.textContent = 'Login to Registry Dashboard';
 
-      // Add form submit listener for demo validation
-      document.querySelector('form').addEventListener('submit', function(e) {
-        const judicialId = document.getElementById('login-identifier').value;
-        const password = document.querySelector('input[name="password"]').value;
-
-        if (judicialId === 'courtmaster@court.com' && password === 'court123') {
-          // Allow form submission
-        } else {
-          e.preventDefault();
-          showError('Invalid credentials. Please use the demo data provided.');
-        }
-      });
     });
-
-    function showError(msg) {
-      document.getElementById('error-text').textContent = msg;
-      document.getElementById('error-popup').classList.remove('hidden');
-    }
-
-    function closeError() {
-      document.getElementById('error-popup').classList.add('hidden');
-    }
   </script>
 </body>
 </html>

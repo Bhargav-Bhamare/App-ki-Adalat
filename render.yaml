@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: nyaaydrishti-app-ki-adalat
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ATLASDB_URL
+        sync: false
+      - key: SESSION_SECRET
+        sync: false

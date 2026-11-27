@@ -1,6 +1,13 @@
 // ==========================================
 // LAWYER DASHBOARD - COMPLETE FUNCTIONALITY
 // ==========================================
+let calendarMonth = new Date();
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
+}
 
 // Initialize dashboard on page load
 document.addEventListener('DOMContentLoaded', function() {
@@ -26,7 +33,12 @@ async function loadLawyerProfile() {
         document.getElementById('lawyerName').textContent = `Adv. ${lawyer.name}`;
         document.getElementById('advocateName').value = lawyer.name;
         document.getElementById('advocateEmail').value = lawyer.email;
-        document.getElementById('advocateMobile').value = lawyer.mobile || '+91 -------';
+        document.getElementById('advocateMobile').value = lawyer.mobile || '';
+        document.getElementById('advocateEnrollment').value = lawyer.barCouncilNumber || '';
+        document.getElementById('advocateCourts').value = (lawyer.courts || []).join(', ');
+        document.getElementById('vakalatnamaValidity').value = lawyer.vakalatnamaValidity
+            ? new Date(lawyer.vakalatnamaValidity).toLocaleDateString()
+            : 'Not recorded';
         
         // Set user initials
         const initials = lawyer.name.split(' ').map(n => n[0]).join('').toUpperCase();
@@ -36,8 +48,7 @@ async function loadLawyerProfile() {
         window.currentLawyer = lawyer;
     } catch (error) {
         console.error('Error loading profile:', error);
-        // Show demo data if API fails
-        document.getElementById('lawyerName').textContent = 'Adv. Demo Lawyer';
+        document.getElementById('lawyerName').textContent = 'Advocate';
     }
 }
 
@@ -50,25 +61,54 @@ async function loadDashboardData() {
         if (!response.ok) throw new Error('Failed to fetch dashboard data');
         
         const data = await response.json();
-        
-        // Load recent cases
-        loadRecentCases(data.cases.slice(0, 2));
+        loadRecentCases((data.cases || []).slice(0, 2));
+        const stats = data.statistics || {};
+        const statIds = ['todaysHearings', 'upcomingThisWeek', 'awaitingOrders', 'pendingFilings', 'adjournments'];
+        statIds.forEach((key, index) => {
+            const value = document.querySelectorAll('#dashboard .summary-card .card-value')[index];
+            if (value) value.textContent = stats[key] || 0;
+        });
         
         // Store all cases for filtering
-        window.allCases = data.cases;
-        window.allNotifications = data.notifications;
-        window.allDefects = data.defects;
+        window.allCases = data.cases || [];
+        window.allNotifications = data.notifications || [];
+        window.allDefects = data.defects || [];
+        updateAnalytics();
     } catch (error) {
         console.error('Error loading dashboard data:', error);
-        // Dashboard will show sample data from HTML
+        const recentCases = document.getElementById('recentCases');
+        if (recentCases) recentCases.textContent = 'Unable to load cases. Please refresh and try again.';
     }
 }
 
 // Load recent cases
 function loadRecentCases(cases) {
-    if (cases && cases.length > 0) {
-        console.log('Recent cases loaded:', cases);
+    const container = document.getElementById('recentCases');
+    if (!container) return;
+    if (!cases.length) {
+        container.innerHTML = '<p>No cases have been filed for this account.</p>';
+        return;
     }
+    container.innerHTML = cases.map(item => `
+        <div class="case-card" data-case-number="${escapeHtml(item.caseNumber)}">
+            <div class="case-header">
+                <div>
+                    <div class="case-number">${escapeHtml(item.caseNumber)}</div>
+                    <div class="case-court">${escapeHtml(item.court || item.courtType || '')}</div>
+                </div>
+                <span class="priority-indicator priority-${escapeHtml(item.priority)}"></span>
+            </div>
+            <div class="case-details">
+                <div class="case-detail-item"><div class="detail-label">Stage</div><div class="detail-value">${escapeHtml(item.stage)}</div></div>
+                <div class="case-detail-item"><div class="detail-label">Next Hearing</div><div class="detail-value">${escapeHtml(item.nextHearing)}</div></div>
+                <div class="case-detail-item"><div class="detail-label">Time Slot</div><div class="detail-value">${escapeHtml(item.timeSlot)}</div></div>
+                <div class="case-detail-item"><div class="detail-label">Status</div><span class="status-badge">${escapeHtml(item.status)}</span></div>
+            </div>
+        </div>
+    `).join('');
+    container.querySelectorAll('.case-card').forEach(card =>
+        card.addEventListener('click', () => openCaseDetail(card.dataset.caseNumber))
+    );
 }
 
 // ==========================================
@@ -87,9 +127,9 @@ function loadRecentCases(cases) {
             document.querySelectorAll('.sidebar-menu a').forEach(link => {
                 link.classList.remove('active');
             });
-            if (event.target) {
-                event.target.closest('a')?.classList.add('active');
-            }
+            const activeLink = Array.from(document.querySelectorAll('.sidebar-menu a'))
+                .find(link => link.getAttribute('onclick')?.includes(`showSection('${sectionId}'`));
+            if (activeLink) activeLink.classList.add('active');
 
             // Load cases when My Cases section is shown
             if (sectionId === 'my-cases') {
@@ -102,6 +142,9 @@ function loadRecentCases(cases) {
         
         async function loadSectionData(sectionId) {
             switch(sectionId) {
+                case 'today-matters':
+                    await loadTodayMatters();
+                    break;
                 case 'notifications':
                     await loadNotifications();
                     break;
@@ -138,40 +181,54 @@ function loadRecentCases(cases) {
         function displayCases(cases) {
             const casesList = document.getElementById('allCasesList');
             if (!casesList) return;
-            
+            if (!cases.length) {
+                casesList.innerHTML = '<p>No cases have been filed for this account.</p>';
+                return;
+            }
             casesList.innerHTML = cases.map(c => `
-                <div class="case-card" onclick="openCaseDetail('${c.caseNumber}')">
+                <div class="case-card" data-case-number="${escapeHtml(c.caseNumber)}">
                     <div class="case-header">
                         <div>
-                            <div class="case-number">${c.caseNumber}</div>
-                            <div class="case-court">${c.court}</div>
+                            <div class="case-number">${escapeHtml(c.caseNumber)}</div>
+                            <div class="case-court">${escapeHtml(c.court || c.courtType || '')}</div>
                         </div>
                         <span class="priority-indicator priority-${c.priority}"></span>
                     </div>
                     <div class="case-details">
                         <div class="case-detail-item">
                             <div class="detail-label">Stage</div>
-                            <div class="detail-value">${c.stage}</div>
+                            <div class="detail-value">${escapeHtml(c.stage)}</div>
                         </div>
                         <div class="case-detail-item">
                             <div class="detail-label">Next Hearing</div>
-                            <div class="detail-value">${c.nextHearing}</div>
+                            <div class="detail-value">${escapeHtml(c.nextHearing || 'Not scheduled')}</div>
                         </div>
                         <div class="case-detail-item">
                             <div class="detail-label">Time Slot</div>
-                            <div class="detail-value">${c.timeSlot}</div>
+                            <div class="detail-value">${escapeHtml(c.timeSlot)}</div>
                         </div>
                         <div class="case-detail-item">
                             <div class="detail-label">Status</div>
-                            <span class="status-badge status-${c.status.toLowerCase()}">${c.status}</span>
+                            <span class="status-badge">${escapeHtml(c.status)}</span>
                         </div>
                     </div>
                     <div class="case-actions">
-                        <button class="btn btn-primary" onclick="event.stopPropagation(); markReadiness('${c.caseNumber}')">Mark Ready</button>
-                        <button class="btn btn-outline" onclick="event.stopPropagation(); uploadDocument('${c.caseNumber}')">Upload Doc</button>
+                        <button class="btn btn-primary" data-case-action="ready">Mark Ready</button>
+                        <button class="btn btn-outline" data-case-action="upload">Upload Doc</button>
                     </div>
                 </div>
             `).join('');
+            casesList.querySelectorAll('.case-card').forEach(card => {
+                card.addEventListener('click', () => openCaseDetail(card.dataset.caseNumber));
+            });
+            casesList.querySelectorAll('[data-case-action]').forEach(button => {
+                button.addEventListener('click', event => {
+                    event.stopPropagation();
+                    const card = button.closest('.case-card');
+                    if (button.dataset.caseAction === 'ready') markReadiness(card.dataset.caseNumber);
+                    else uploadDocument(card.dataset.caseNumber);
+                });
+            });
         }
         
         // Filter cases
@@ -185,18 +242,18 @@ function loadRecentCases(cases) {
             
             if (searchTerm) {
                 filtered = filtered.filter(c => 
-                    c.caseNumber.toLowerCase().includes(searchTerm) ||
-                    c.petitioner.toLowerCase().includes(searchTerm) ||
-                    c.respondent.toLowerCase().includes(searchTerm)
+                    String(c.caseNumber || '').toLowerCase().includes(searchTerm) ||
+                    String(c.petitioner || '').toLowerCase().includes(searchTerm) ||
+                    String(c.respondent || '').toLowerCase().includes(searchTerm)
                 );
             }
             
             if (courtFilter) {
-                filtered = filtered.filter(c => c.court.toLowerCase().includes(courtFilter));
+                filtered = filtered.filter(c => String(c.court || c.courtType || '').toLowerCase().includes(courtFilter));
             }
             
             if (stageFilter) {
-                filtered = filtered.filter(c => c.stage.toLowerCase() === stageFilter);
+                filtered = filtered.filter(c => String(c.stage || '').toLowerCase() === stageFilter);
             }
             
             if (priorityFilter) {
@@ -240,9 +297,9 @@ function loadRecentCases(cases) {
                 if (partySection) {
                     const paragraphs = partySection.querySelectorAll('p');
                     if (paragraphs.length >= 3) {
-                        paragraphs[0].innerHTML = `<strong>Petitioner:</strong> ${caseData.petitioner || 'N/A'}`;
-                        paragraphs[1].innerHTML = `<strong>Respondent:</strong> ${caseData.respondent || 'N/A'}`;
-                        paragraphs[2].innerHTML = `<strong>Status:</strong> ${caseData.status || 'N/A'}`;
+                        paragraphs[0].textContent = `Petitioner: ${caseData.petitioner || 'N/A'}`;
+                        paragraphs[1].textContent = `Respondent: ${caseData.respondent || 'N/A'}`;
+                        paragraphs[2].textContent = `Status: ${caseData.status || 'N/A'}`;
                     }
                 }
                 
@@ -266,11 +323,20 @@ function loadRecentCases(cases) {
 
         // Action Functions
         function markReadiness(caseNumber) {
-            alert(`✅ Case ${caseNumber} marked as ready for hearing.`);
+            const caseItem = (window.allCases || []).find(item => item.caseNumber === caseNumber);
+            if (!caseItem) return alert('Case not found. Refresh the case list and try again.');
+            fetch(`/api/cases/${caseItem._id}/readiness`, { method: 'POST' })
+                .then(async response => {
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.error || 'Unable to update readiness');
+                    caseItem.readinessStatus = result.readinessStatus;
+                    alert(`Case ${caseNumber} marked ready.`);
+                })
+                .catch(error => alert(`Unable to update case readiness: ${error.message}`));
         }
 
         function uploadDocument(caseNumber) {
-            alert(`📄 Upload document dialog for case ${caseNumber}.\n\nFeature: Document upload modal will open here.`);
+            alert(`Document upload is not configured for this service (case ${caseNumber}).`);
         }
         
         // Notifications
@@ -302,16 +368,20 @@ function loadRecentCases(cases) {
                 'info': 'var(--secondary-blue)'
             };
             
+            if (!notifications.length) {
+                container.innerHTML = '<p>No notifications are available.</p>';
+                return;
+            }
             container.innerHTML = notifications.map(notif => `
                 <div class="case-card" style="border-left: 4px solid ${colorMap[notif.type] || 'var(--secondary-blue)'};">
                     <div class="case-header">
                         <div>
-                            <div class="case-number">${notif.icon} ${notif.title}</div>
-                            <div class="case-court">Case ${notif.caseNumber}</div>
+                            <div class="case-number">${escapeHtml(notif.icon)} ${escapeHtml(notif.title)}</div>
+                            <div class="case-court">Case ${escapeHtml(notif.caseNumber)}</div>
                         </div>
                         <small style="color: var(--steel-grey);">${notif.timestamp}</small>
                     </div>
-                    <p style="color: var(--steel-grey); margin-top: 0.5rem;">${notif.message}</p>
+                    <p style="color: var(--steel-grey); margin-top: 0.5rem;">${escapeHtml(notif.message)}</p>
                 </div>
             `).join('');
         }
@@ -338,18 +408,18 @@ function loadRecentCases(cases) {
             if (!container) return;
             
             if (defects.length === 0) {
-                container.innerHTML = '<p style="color: var(--green); font-size: 1.1rem;">✅ No defects! All your filings are in order.</p>';
+                container.innerHTML = '<p style="color: var(--green); font-size: 1.1rem;">No defects are currently recorded.</p>';
                 return;
             }
             
             container.innerHTML = defects.map(defect => `
                 <div class="defect-item">
                     <div class="defect-header">
-                        <div class="defect-case">${defect.caseNumber}</div>
-                        <div class="defect-deadline">Deadline: ${defect.deadline}</div>
+                        <div class="defect-case">${escapeHtml(defect.caseNumber)}</div>
+                        <div class="defect-deadline">Deadline: ${escapeHtml(defect.deadline)}</div>
                     </div>
                     <div class="defect-reason">
-                        <strong>Defect Reason:</strong> ${defect.reason}
+                        <strong>Defect Reason:</strong> ${escapeHtml(defect.reason)}
                     </div>
                     <div class="case-actions">
                         <button class="btn btn-primary" onclick="uploadCorrectedDocument('${defect.caseNumber}')">Upload Corrected Document</button>
@@ -368,37 +438,152 @@ function loadRecentCases(cases) {
         }
 
         // Calendar Functions
-        function initializeCalendar() {
-            addCalendarListeners();
+        async function initializeCalendar() {
+            if (!window.allCases) {
+                try {
+                    const response = await fetch('/api/cases');
+                    if (!response.ok) throw new Error('Failed to load cases');
+                    window.allCases = (await response.json()).cases || [];
+                } catch (error) {
+                    console.error('Error loading calendar cases:', error);
+                    return;
+                }
+            }
+            renderCalendar();
         }
-        
-        function addCalendarListeners() {
-            const calendarDays = document.querySelectorAll('.calendar-day');
-            calendarDays.forEach(day => {
-                day.addEventListener('click', function() {
-                    const dayNumber = this.querySelector('.day-number')?.textContent;
-                    if (dayNumber) {
-                        showDayHearings(dayNumber);
-                    }
-                });
+
+        function renderCalendar() {
+            const grid = document.getElementById('calendarGrid');
+            const monthLabel = document.getElementById('calendarMonth');
+            if (!grid || !monthLabel) return;
+
+            const year = calendarMonth.getFullYear();
+            const month = calendarMonth.getMonth();
+            const firstWeekday = new Date(year, month, 1).getDay();
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const hearingDates = new Set((window.allCases || [])
+                .filter(item => item.nextHearingDate)
+                .map(item => String(item.nextHearingDate).slice(0, 10)));
+            const today = new Date();
+            const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+
+            monthLabel.textContent = calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+            const weekdayHeaders = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+                .map(day => `<div class="calendar-day-header">${day}</div>`)
+                .join('');
+            grid.innerHTML = weekdayHeaders + Array.from({ length: daysInMonth }, (_, index) => {
+                const day = index + 1;
+                const dateKey = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const classes = ['calendar-day'];
+                if (hearingDates.has(dateKey)) classes.push('has-hearing');
+                if (dateKey === todayKey) classes.push('today');
+                return `<div class="${classes.join(' ')}" style="grid-column:${(firstWeekday + day - 1) % 7 + 1}; grid-row:${Math.floor((firstWeekday + day - 1) / 7) + 2};" data-day="${day}"><div class="day-number">${day}</div>${hearingDates.has(dateKey) ? '<span class="day-indicator"></span>' : ''}</div>`;
+            }).join('');
+            grid.querySelectorAll('.calendar-day').forEach(day => {
+                day.addEventListener('click', () => showDayHearings(day.dataset.day));
             });
+        }
+
+        async function loadTodayMatters() {
+            if (!window.allCases) {
+                try {
+                    const response = await fetch('/api/cases');
+                    if (!response.ok) throw new Error('Failed to load cases');
+                    window.allCases = (await response.json()).cases || [];
+                } catch (error) {
+                    console.error('Error loading today\'s matters:', error);
+                    return;
+                }
+            }
+
+            const today = new Date();
+            const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+            const matters = window.allCases.filter(item =>
+                item.nextHearingDate && String(item.nextHearingDate).slice(0, 10) === todayKey
+            );
+            const container = document.querySelector('.todays-matters');
+            const heading = document.querySelector('#today-matters .section-title');
+            if (heading) heading.textContent = `Today's Matters - ${today.toLocaleDateString()}`;
+            if (!container) return;
+            container.innerHTML = matters.length ? matters.map(item => `
+                <div class="matter-item">
+                    <div class="time-slot">
+                        <div class="time-display">${escapeHtml(item.timeSlot || 'Time not set')}</div>
+                        <div class="time-buffer">${escapeHtml(item.stage || '')}</div>
+                    </div>
+                    <div class="matter-details">
+                        <div class="case-number">${escapeHtml(item.caseNumber)}</div>
+                        <div class="case-court">${escapeHtml(item.court || item.courtType || '')}</div>
+                    </div>
+                    <div class="live-status">${escapeHtml(item.status)}</div>
+                </div>
+            `).join('') : '<p>No hearings are scheduled for today.</p>';
         }
         
         function showDayHearings(day) {
-            alert(`Hearings on Dec ${day}, 2025:\n\nView today's matters section for full details.`);
+            const selectedDate = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), Number(day));
+            const selectedKey = `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, '0')}-${String(selectedDate.getDate()).padStart(2, '0')}`;
+            const hearings = (window.allCases || []).filter(c =>
+                c.nextHearingDate && String(c.nextHearingDate).slice(0, 10) === selectedKey
+            );
+            alert(hearings.length
+                ? `Hearings on ${selectedDate.toLocaleDateString()}:\n${hearings.map(c => `${c.caseNumber} - ${c.timeSlot}`).join('\n')}`
+                : `No hearings are listed for ${selectedDate.toLocaleDateString()}.`);
         }
 
         function previousMonth() {
-            alert('Navigation to previous month - Feature coming soon');
+            calendarMonth.setDate(1);
+            calendarMonth.setMonth(calendarMonth.getMonth() - 1);
+            renderCalendar();
         }
 
         function nextMonth() {
-            alert('Navigation to next month - Feature coming soon');
+            calendarMonth.setDate(1);
+            calendarMonth.setMonth(calendarMonth.getMonth() + 1);
+            renderCalendar();
         }
         
         // Analytics
         function updateAnalytics() {
-            console.log('Analytics section loaded');
+            const cases = window.allCases || [];
+            const disposed = cases.filter(item =>
+                ['judgment', 'judgement', 'disposed', 'withdrawn'].includes(String(item.status || '').toLowerCase())
+            ).length;
+            const adjourned = cases.filter(item =>
+                String(item.status || '').toLowerCase() === 'adjourned'
+            ).length;
+            const averageMinutes = cases.length
+                ? Math.round(cases.reduce((total, item) => total + (Number(item.estimatedTime) || 0), 0) / cases.length)
+                : 0;
+            const values = document.querySelectorAll('#analytics .analytics-value');
+            if (values[0]) values[0].textContent = `${cases.length ? Math.round(adjourned / cases.length * 100) : 0}%`;
+            if (values[1]) values[1].textContent = `${cases.length ? Math.round(disposed / cases.length * 100) : 0}%`;
+            if (values[2]) values[2].textContent = `${averageMinutes} min`;
+            if (values[3]) values[3].textContent = String(cases.length);
+
+            const courtList = document.getElementById('courtPerformance');
+            if (courtList) {
+                const byCourt = new Map();
+                cases.forEach(item => {
+                    const court = item.court || item.courtType || 'Unspecified court';
+                    const summary = byCourt.get(court) || { total: 0, disposed: 0 };
+                    summary.total++;
+                    if (['judgment', 'judgement', 'disposed', 'withdrawn'].includes(String(item.status || '').toLowerCase())) {
+                        summary.disposed++;
+                    }
+                    byCourt.set(court, summary);
+                });
+                courtList.innerHTML = byCourt.size ? Array.from(byCourt, ([court, summary]) => `
+                    <div class="case-card">
+                        <div class="case-header"><div class="case-number">${escapeHtml(court)}</div></div>
+                        <div class="case-details">
+                            <div class="case-detail-item"><div class="detail-label">Total Cases</div><div class="detail-value">${summary.total}</div></div>
+                            <div class="case-detail-item"><div class="detail-label">Disposed</div><div class="detail-value">${summary.disposed}</div></div>
+                            <div class="case-detail-item"><div class="detail-label">Disposal Rate</div><div class="detail-value">${Math.round(summary.disposed / summary.total * 100)}%</div></div>
+                        </div>
+                    </div>
+                `).join('') : '<p>No case analytics are available.</p>';
+            }
         }
         
         // Update current date
@@ -416,12 +601,7 @@ function loadRecentCases(cases) {
             event.preventDefault();
             
             const formData = {
-                caseType: event.target.querySelector('select')?.value,
-                court: event.target.querySelectorAll('select')[1]?.value,
-                petitioner: event.target.querySelector('input[placeholder*="Petitioner"]')?.value,
-                respondent: event.target.querySelector('input[placeholder*="Respondent"]')?.value,
-                caseDescription: event.target.querySelector('textarea')?.value,
-                courtFee: event.target.querySelector('input[placeholder*="Fee"]')?.value
+                ...Object.fromEntries(new FormData(event.target).entries())
             };
             
             try {
@@ -431,33 +611,34 @@ function loadRecentCases(cases) {
                     body: JSON.stringify(formData)
                 });
                 
-                if (!response.ok) throw new Error('Failed to file case');
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || 'Failed to file case');
                 
-                const data = await response.json();
-                alert(`✅ Success!\nDiary Number: ${data.diaryNumber}\nStatus: ${data.status}`);
+                alert(`Case filed successfully.\nCase Number: ${result.caseNumber}\nDiary Number: ${result.diaryNumber}\nStatus: ${result.status}`);
                 event.target.reset();
+                await loadAllCases();
             } catch (error) {
                 console.error('Error filing case:', error);
-                
+                alert(`Unable to file case: ${error.message}`);
             }
         }
         
         // Profile management
         function updateProfile() {
-            const lawyerData = {
-                mobile: document.getElementById('advocateMobile')?.value,
-                specializations: ['Criminal Law', 'Civil Law'],
-                courts: ['District Court', 'High Court']
-            };
+            const lawyerData = { mobile: document.getElementById('advocateMobile')?.value };
             
             fetch('/api/update-profile', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(lawyerData)
             })
-            .then(res => res.json())
-            .then(data => alert('✅ Profile updated successfully!'))
-            .catch(err => alert('Error updating profile'));
+            .then(async res => {
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Profile update failed');
+                alert('Profile updated successfully.');
+                loadLawyerProfile();
+            })
+            .catch(err => alert(`Error updating profile: ${err.message}`));
         }
         
         function changePassword() {

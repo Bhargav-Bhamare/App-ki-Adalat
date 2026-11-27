@@ -7,6 +7,15 @@ module.exports.renderSignUp = (req,res) =>{
 module.exports.registerLawyer = async (req, res, next) => {
   try {
     let { username, email, password, BarCouncilRegistrationNumber, mobile } = req.body;
+    if (!username?.trim() || !email?.trim() || !password || !BarCouncilRegistrationNumber) {
+      req.flash("error", "Name, email, password, and Bar Council registration number are required.");
+      return res.redirect("/signup");
+    }
+    if (password.length < 8) {
+      req.flash("error", "Password must be at least 8 characters long.");
+      return res.redirect("/signup");
+    }
+
     const newUser = new Lawyer({ email, BarCouncilRegistrationNumber, username, mobile });
     const registeredUser = await Lawyer.register(newUser, password);
       // Attempt to log the user in. If login fails, still redirect to dashboard
@@ -39,6 +48,14 @@ module.exports.login = async (req, res) => {
     if (!lawyer) {
       req.flash("error", "Lawyer account not found. Please sign up first.");
       return res.redirect("/signup");
+    }
+
+    if (lawyer.role !== "LAWYER" || lawyer.isActive === false) {
+      return req.logout((logoutError) => {
+        if (logoutError) return res.status(500).send("Could not complete sign in.");
+        req.flash("error", "This account cannot access the advocate portal.");
+        res.redirect("/login");
+      });
     }
 
     // Check if lawyer account is still active and valid
